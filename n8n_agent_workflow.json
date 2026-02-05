@@ -1,0 +1,285 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "path": "chat",
+        "options": {}
+      },
+      "id": "webhook-node",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/search",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.body.query }}"
+            },
+            {
+              "name": "top_k",
+              "value": 5
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "retrieval-node",
+      "name": "HTTP Request - Retrieval",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [200, 200]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "classifier-node",
+      "name": "LLM Classifier",
+      "type": "n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [400, 100],
+      "parameters": {
+        "systemMessage": "You are a legal document assistant. Your task is to classify the user query into one of three categories:\n1. DEFINITION: The user is asking for a formal definition of a term (e.g., 'What is X?', 'Define Y').\n2. EXACT_ANSWER: The user is asking for a specific piece of factual information that should be found verbatim in the text.\n3. GENERAL: Any other question requiring a summarized or synthesized answer based on context.\n\nQuery: {{ $node[\"Webhook\"].json.body.query }}\n\nReturn only the category name."
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {}
+      },
+      "id": "openai-model",
+      "name": "OpenAI Chat Model",
+      "type": "n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.text }}",
+              "operation": "contains",
+              "value2": "DEFINITION"
+            },
+            {
+              "value1": "={{ $json.text }}",
+              "operation": "contains",
+              "value2": "EXACT_ANSWER"
+            }
+          ]
+        },
+        "combineOperation": "any"
+      },
+      "id": "if-definition",
+      "name": "Is Definition?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [600, 100]
+    },
+    {
+      "parameters": {
+        "systemMessage": "You are a strict document retrieval assistant. You will be provided with a user query and several document chunks retrieved from a FAISS index.\n\nYour goal is to find the EXACT passage that defines the term or answers the question. You MUST return the text exactly as it appears in the source document. DO NOT paraphrase. DO NOT add any extra commentary.\n\nIf the exact answer is not found, respond with: 'NOT_FOUND'.\n\nContext:\n{{ $node[\"HTTP Request - Retrieval\"].json.map(r => r.content).join('\\n---\\n') }}\n\nUser Query: {{ $node[\"Webhook\"].json.body.query }}"
+      },
+      "id": "exact-text-node",
+      "name": "Extract Exact Text",
+      "type": "n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [800, 0]
+    },
+    {
+      "parameters": {
+        "systemMessage": "You are a helpful assistant for legal documents. Answer the user's question using ONLY the provided context. If the answer is not in the context, say you don't know based on the documents.\n\nContext:\n{{ $node[\"HTTP Request - Retrieval\"].json.map(r => r.content).join('\\n---\\n') }}\n\nUser Query: {{ $node[\"Webhook\"].json.body.query }}"
+      },
+      "id": "general-answer-node",
+      "name": "Generate Grounded Answer",
+      "type": "n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [800, 200]
+    },
+    {
+      "parameters": {
+        "systemMessage": "Verify if the following answer is fully supported by the provided context. If it is supported, return the answer as is. If it contains hallucinations or unsupported information, return 'NOT_FOUND'.\n\nContext:\n{{ $node[\"HTTP Request - Retrieval\"].json.map(r => r.content).join('\\n---\\n') }}\n\nAnswer to Verify: {{ $json.text }}"
+      },
+      "id": "validation-node",
+      "name": "Validate Answer",
+      "type": "n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [1000, 100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.text }}",
+              "operation": "equals",
+              "value2": "NOT_FOUND"
+            }
+          ]
+        }
+      },
+      "id": "if-not-found",
+      "name": "Not Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1200, 100]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "responseBody": "={\n  \"answer\": \"{{ $json.text === 'NOT_FOUND' ? 'I am sorry, but the required information is not available in the indexed document set.' : $json.text }}\",\n  \"source\": \"{{ $node['HTTP Request - Retrieval'].json[0].source }}\"\n}"
+      },
+      "id": "respond-node",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1400, 100]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Retrieval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Retrieval": {
+      "main": [
+        [
+          {
+            "node": "LLM Classifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "LLM Classifier",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Exact Text",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Grounded Answer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validate Answer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Classifier": {
+      "main": [
+        [
+          {
+            "node": "Is Definition?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Definition?": {
+      "main": [
+        [
+          {
+            "node": "Extract Exact Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Grounded Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Exact Text": {
+      "main": [
+        [
+          {
+            "node": "Validate Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Grounded Answer": {
+      "main": [
+        [
+          {
+            "node": "Validate Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Answer": {
+      "main": [
+        [
+          {
+            "node": "Not Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not Found?": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  }
+}

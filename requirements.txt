@@ -1,0 +1,9 @@
+fastapi==0.110.0
+uvicorn==0.27.1
+faiss-cpu==1.8.0
+numpy==1.26.4
+sentence-transformers==2.5.1
+rank-bm25==0.2.2
+pydantic==2.6.3
+langchain-community==0.0.28
+langchain-openai==0.0.8
